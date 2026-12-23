@@ -1,0 +1,76 @@
+name: hr-it-helpdesk
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: helpdesk
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env first}
+      HELPDESK_RO_PASSWORD: ${HELPDESK_RO_PASSWORD:?missing in .env}
+      HELPDESK_TICKET_PASSWORD: ${HELPDESK_TICKET_PASSWORD:?missing in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h forces TCP, so this only passes after init.sql has finished
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d helpdesk"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant:/qdrant/storage
+
+  postgres-mcp:
+    # Built from a pinned commit so the flags below always match the code.
+    build:
+      context: https://github.com/crystaldba/postgres-mcp.git#03c9b31684c178dff0a4139811626411083cebf6
+    command:
+      - --access-mode=restricted
+      - --transport=streamable-http
+      - --streamable-http-host=0.0.0.0
+      - --streamable-http-port=8000
+      - --allowed-hosts=postgres-mcp
+    environment:
+      DATABASE_URI: postgresql://helpdesk_ro:${HELPDESK_RO_PASSWORD}@postgres:5432/helpdesk
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      args:
+        WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+        PIPER_VOICE: ${PIPER_VOICE:-en_US-lessac-medium}
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?add your Gemini API key to .env}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash-lite}
+      GUARD_MODEL: ${GUARD_MODEL:-gemini-3.5-flash-lite}
+      MIN_SCORE: ${MIN_SCORE:-0.55}
+      TEST_DELAY_SECONDS: ${TEST_DELAY_SECONDS:-15}
+      MCP_URL: http://postgres-mcp:8000/mcp
+      QDRANT_URL: http://qdrant:6333
+      TICKET_DATABASE_URI: postgresql://helpdesk_ticket:${HELPDESK_TICKET_PASSWORD}@postgres:5432/helpdesk
+    ports:
+      # localhost only: there is no login, and browsers allow the mic on localhost
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./README.md:/srv/README.md
+      - ./data:/srv/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      postgres-mcp:
+        condition: service_started
+
+volumes:
+  pgdata:
+  qdrant:
